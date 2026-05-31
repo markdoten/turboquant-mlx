@@ -109,6 +109,10 @@ def _patch_loader() -> None:
         is_tq = cfg.get("quantization", {}).get("mode") == "turboquant"
 
         if not is_tq:
+            if _streaming_config["cache_budget_gb"] is not None:
+                sys.stderr.write(
+                    "WARNING: --cache-budget-gb ignored for non-TurboQuant model\n"
+                )
             return _orig_load(
                 path_or_hf_repo,
                 tokenizer_config=tokenizer_config,
@@ -125,13 +129,28 @@ def _patch_loader() -> None:
                 "models; ignoring.\n"
             )
 
-        sys.stderr.write(
-            f"[turboquant-serve] Loading TurboQuant model from {model_path}\n"
-        )
-        model, tokenizer = load_turboquant(model_path, lazy=lazy)
+        if _streaming_config["cache_budget_gb"] is not None:
+            from turboquant_mlx.stream.loader import load_streaming
+            sys.stderr.write(
+                f"[turboquant-serve] Loading TurboQuant model (streaming) from {model_path}\n"
+            )
+            model, tok, cache = load_streaming(
+                str(model_path),
+                cache_budget_gb=_streaming_config["cache_budget_gb"],
+                prefetch_workers=_streaming_config["prefetch_workers"],
+                prefetch_ahead=_streaming_config["prefetch_ahead"],
+                pin_file=_streaming_config["pin_file"],
+            )
+            _streaming_config["_cache_ref"] = cache
+        else:
+            sys.stderr.write(
+                f"[turboquant-serve] Loading TurboQuant model from {model_path}\n"
+            )
+            model, tok = load_turboquant(model_path, lazy=lazy)
+
         if return_config:
-            return model, tokenizer, cfg
-        return model, tokenizer
+            return model, tok, cfg
+        return model, tok
 
     _server_mod.load = _tq_aware_load
     _utils_mod.load = _tq_aware_load
@@ -139,6 +158,17 @@ def _patch_loader() -> None:
 
 def main() -> None:
     _check_mlx_lm_version()
+
+    # Pre-parse streaming flags before mlx_lm.server sees sys.argv.
+    # parse_known_args returns unrecognized flags in `remaining` so mlx_lm.server
+    # can handle its own flags without erroring on ours.
+    ns, remaining = _parse_streaming_args(sys.argv[1:])
+    _streaming_config["cache_budget_gb"] = ns.cache_budget_gb
+    _streaming_config["prefetch_workers"] = ns.prefetch_workers
+    _streaming_config["prefetch_ahead"] = ns.prefetch_ahead
+    _streaming_config["pin_file"] = ns.pin_file
+    sys.argv[1:] = remaining
+
     _patch_loader()
 
     from mlx_lm.server import main as _mlx_lm_server_main
@@ -147,6 +177,15 @@ def main() -> None:
         "TurboQuant-MLX serve  ·  OpenAI-compatible HTTP server "
         "(backend: mlx_lm.server, TurboQuant-aware loader)\n"
     )
+    if ns.cache_budget_gb is not None:
+        sys.stderr.write(
+            f"[turboquant-serve] Streaming mode: "
+            f"cache_budget_gb={ns.cache_budget_gb:.1f}, "
+            f"prefetch_workers={ns.prefetch_workers}, "
+            f"prefetch_ahead={ns.prefetch_ahead}"
+            + (f", pin_file={ns.pin_file}" if ns.pin_file else "")
+            + "\n"
+        )
     _mlx_lm_server_main()
 
 
