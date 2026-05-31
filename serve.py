@@ -20,9 +20,32 @@ All flags forward to `mlx_lm.server`; see `--help`.
 
 from __future__ import annotations
 
+import argparse
 import sys
 
 _MIN_MLX_LM = (0, 31, 3)
+
+_streaming_config: dict = {
+    "cache_budget_gb": None,
+    "prefetch_workers": 8,
+    "prefetch_ahead": 0,
+    "pin_file": None,
+    "_cache_ref": None,
+}
+
+
+def _parse_streaming_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
+    """Pre-parse streaming flags from argv, returning (namespace, remaining_argv).
+
+    Uses parse_known_args so unrecognized flags (mlx_lm.server flags) are
+    returned in remaining_argv rather than causing an error.
+    """
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--cache-budget-gb", type=float, default=None)
+    p.add_argument("--prefetch-workers", type=int, default=8)
+    p.add_argument("--prefetch-ahead", type=int, default=0)
+    p.add_argument("--pin-file", default=None)
+    return p.parse_known_args(argv)
 
 
 def _check_mlx_lm_version() -> None:
