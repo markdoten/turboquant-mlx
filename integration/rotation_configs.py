@@ -60,6 +60,27 @@ GEMMA_CONFIG = LayerRotationConfig(
     online_rotation_layers=["o_proj", "down_proj"],
 )
 
+# Gemma 4: pre/post norms on both attention output and feedforward output.
+# Block structure:
+#   h = input_layernorm(x)
+#   h = self_attn(h)                       # q_proj, k_proj, v_proj, o_proj
+#   h = post_attention_layernorm(h)        # applied to attn output (before residual)
+#   h = pre_feedforward_layernorm(residual + h)
+#   h = mlp(h)                             # gate_proj, up_proj, down_proj
+#   h = post_feedforward_layernorm(h)      # applied to MLP output (before residual)
+# MoE path (27B — alternating dense + expert blocks):
+#   h2 = pre_feedforward_layernorm_2(h)
+#   h2 = experts(h2)                       # gate_up_proj (fused), down_proj
+#   h2 = post_feedforward_layernorm_2(h2)
+GEMMA4_CONFIG = LayerRotationConfig(
+    fuse_norm_to_projs={
+        "input_layernorm": ["q_proj", "k_proj", "v_proj"],
+        "pre_feedforward_layernorm": ["gate_proj", "up_proj"],
+        "pre_feedforward_layernorm_2": ["gate_up_proj"],  # MoE expert fused proj (27B)
+    },
+    online_rotation_layers=["o_proj", "down_proj"],
+)
+
 # Phi-2/3 style (uses LayerNorm instead of RMSNorm, different MLP)
 # Block structure:
 #   attn_out = attn(input_layernorm(x))
@@ -141,6 +162,8 @@ ROTATION_CONFIGS: dict[str, LayerRotationConfig] = {
     "gemma": GEMMA_CONFIG,
     "gemma2": GEMMA_CONFIG,
     "gemma3": GEMMA_CONFIG,
+    "gemma4": GEMMA4_CONFIG,
+    "gemma4_text": GEMMA4_CONFIG,  # HF model_type string used by mlx-lm
     "phi": PHI_PARALLEL_CONFIG,
     "phi3": PHI3_CONFIG,
     "phi3small": PHI3_CONFIG,

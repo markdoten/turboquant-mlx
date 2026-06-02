@@ -329,6 +329,38 @@ def test_rotation_configs():
     print("test_rotation_configs: PASSED")
 
 
+def test_gemma4_rotation_config():
+    """Gemma 4 uses pre/post feedforward norms (different from Gemma 1/2/3)."""
+    from turboquant_mlx.integration.rotation_configs import (
+        get_rotation_config, should_fuse_rotation,
+    )
+
+    for arch in ("gemma4", "gemma4_text"):
+        config = get_rotation_config(arch)
+
+        # Attention: input_layernorm fuses into q/k/v; o_proj is online
+        for proj in ("q_proj", "k_proj", "v_proj"):
+            can_fuse, norm = should_fuse_rotation(f"layers.0.self_attn.{proj}", config)
+            assert can_fuse and norm == "input_layernorm", (arch, proj)
+        can_fuse, norm = should_fuse_rotation("layers.0.self_attn.o_proj", config)
+        assert not can_fuse and norm is None, (arch, "o_proj")
+
+        # Dense MLP: pre_feedforward_layernorm fuses into gate/up; down is online
+        for proj in ("gate_proj", "up_proj"):
+            can_fuse, norm = should_fuse_rotation(f"layers.0.mlp.{proj}", config)
+            assert can_fuse and norm == "pre_feedforward_layernorm", (arch, proj)
+        can_fuse, norm = should_fuse_rotation("layers.0.mlp.down_proj", config)
+        assert not can_fuse and norm is None, (arch, "down_proj")
+
+        # MoE expert path (27B): pre_feedforward_layernorm_2 fuses into gate_up_proj
+        can_fuse, norm = should_fuse_rotation("layers.0.experts.gate_up_proj", config)
+        assert can_fuse and norm == "pre_feedforward_layernorm_2", (arch, "gate_up_proj")
+        can_fuse, norm = should_fuse_rotation("layers.0.experts.down_proj", config)
+        assert not can_fuse and norm is None, (arch, "experts.down_proj")
+
+    print("test_gemma4_rotation_config: PASSED")
+
+
 def test_deepseek_rotation_config():
     """DeepSeek MLA + MoE family resolves a config with correct MLA handling."""
     from turboquant_mlx.integration.rotation_configs import (
@@ -475,6 +507,8 @@ def run_all():
     test_qjl_unbiasedness()
     test_qjl_improves_quality()
     test_rotation_configs()
+    test_gemma4_rotation_config()
+    test_deepseek_rotation_config()
 
     print("=" * 60)
     print("ALL TESTS PASSED!")
