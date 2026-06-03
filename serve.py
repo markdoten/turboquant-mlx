@@ -21,7 +21,11 @@ All flags forward to `mlx_lm.server`; see `--help`.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+import threading
+import time
+import urllib.request
 
 _MIN_MLX_LM = (0, 31, 3)
 
@@ -45,6 +49,10 @@ def _parse_streaming_args(argv: list[str]) -> tuple[argparse.Namespace, list[str
     p.add_argument("--prefetch-workers", type=int, default=8)
     p.add_argument("--prefetch-ahead", type=int, default=0)
     p.add_argument("--pin-file", default=None)
+    p.add_argument("--warmup-prompt", default=None,
+                   help="Text to pre-cache on startup (avoids cold-start latency on first request).")
+    p.add_argument("--warmup-file", default=None,
+                   help="File whose contents are used as the warmup prompt.")
     return p.parse_known_args(argv)
 
 
@@ -156,6 +164,41 @@ def _patch_loader() -> None:
     _utils_mod.load = _tq_aware_load
 
 
+def _get_server_port(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--port", type=int, default=8080)
+    ns, _ = p.parse_known_args(argv)
+    return ns.port
+
+
+def _run_warmup(prompt: str, port: int) -> None:
+    url_base = f"http://127.0.0.1:{port}"
+    sys.stderr.write("[turboquant-serve] Warmup: waiting for server ready...\n")
+    for _ in range(60):
+        try:
+            urllib.request.urlopen(f"{url_base}/v1/models", timeout=2)
+            break
+        except Exception:
+            time.sleep(1)
+    else:
+        sys.stderr.write("[turboquant-serve] Warmup aborted: server not ready after 60s\n")
+        return
+
+    sys.stderr.write(f"[turboquant-serve] Warming up prompt cache ({len(prompt)} chars)...\n")
+    t0 = time.time()
+    data = json.dumps({"prompt": prompt, "max_tokens": 1, "temperature": 0.0}).encode()
+    req = urllib.request.Request(
+        f"{url_base}/v1/completions",
+        data=data,
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        urllib.request.urlopen(req, timeout=600)
+        sys.stderr.write(f"[turboquant-serve] Warmup complete in {time.time() - t0:.1f}s\n")
+    except Exception as e:
+        sys.stderr.write(f"[turboquant-serve] Warmup failed: {e}\n")
+
+
 def main() -> None:
     _check_mlx_lm_version()
 
@@ -168,6 +211,11 @@ def main() -> None:
     _streaming_config["prefetch_ahead"] = ns.prefetch_ahead
     _streaming_config["pin_file"] = ns.pin_file
     sys.argv[1:] = remaining
+
+    warmup_prompt = ns.warmup_prompt
+    if ns.warmup_file is not None:
+        with open(ns.warmup_file) as fh:
+            warmup_prompt = fh.read()
 
     _patch_loader()
 
@@ -186,6 +234,12 @@ def main() -> None:
             + (f", pin_file={ns.pin_file}" if ns.pin_file else "")
             + "\n"
         )
+    if warmup_prompt:
+        port = _get_server_port(remaining)
+        threading.Thread(
+            target=_run_warmup, args=(warmup_prompt, port), daemon=True
+        ).start()
+
     _mlx_lm_server_main()
 
 
