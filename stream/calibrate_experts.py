@@ -55,8 +55,16 @@ def collect(args):
     )
     cache.set_trace(True)
     sampler = make_sampler(temp=args.temp)
+    if getattr(args, "prompt_files", None):
+        prompts = [open(f).read() for f in args.prompt_files]
+    elif getattr(args, "prompts_file", None):
+        with open(args.prompts_file) as fh:
+            prompts = [ln.rstrip("\n") for ln in fh if ln.strip()]
+    else:
+        prompts = CALIB_PROMPTS
+
     t_all = time.time()
-    for i, pr in enumerate(CALIB_PROMPTS):
+    for i, pr in enumerate(prompts):
         p = pr
         if hasattr(tok, "apply_chat_template"):
             p = tok.apply_chat_template(
@@ -65,7 +73,7 @@ def collect(args):
         t = time.time()
         mlx_generate(model, tok, prompt=p, max_tokens=args.max_tokens,
                      sampler=sampler, verbose=False)
-        print(f"  prompt {i + 1}/{len(CALIB_PROMPTS)} done in {time.time() - t:.1f}s "
+        print(f"  prompt {i + 1}/{len(prompts)} done in {time.time() - t:.1f}s "
               f"| trace records={len(cache._trace)}", flush=True)
     n = cache.dump_trace(args.out)
     print(f"[calibrate] {n} (layer, experts) records over {time.time() - t_all:.0f}s "
@@ -214,6 +222,10 @@ def main():
     c.add_argument("--max-tokens", type=int, default=96)
     c.add_argument("--temp", type=float, default=0.7)
     c.add_argument("--out", default="/tmp/expert_trace.json")
+    c.add_argument("--prompts-file", default=None,
+                   help="Text file with one prompt per line. Overrides built-in CALIB_PROMPTS.")
+    c.add_argument("--prompt-files", nargs="+", default=None, metavar="FILE",
+                   help="One or more files whose full contents each become one prompt.")
     c.set_defaults(func=collect)
 
     a = sub.add_parser("analyze")
